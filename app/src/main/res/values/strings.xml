@@ -1,0 +1,20 @@
+<resources>
+    <string name="app_name">আমার দোকান প্রো</string>
+    <string name="app_name_en">Amar Dokan Pro</string>
+    <string name="nav_home">হোম</string>
+    <string name="nav_pos">বিক্রি</string>
+    <string name="nav_stock">স্টক</string>
+    <string name="nav_ledger">খাতা</string>
+    <string name="nav_more">আরো</string>
+    <string name="scanner_title">QR ও বারকোড স্ক্যানার</string>
+    <string name="scanner_mode_sale">বিক্রি (Sale)</string>
+    <string name="scanner_mode_stock">স্টক ইন (Add Stock)</string>
+    <string name="scanner_total_label">মোট স্ক্যান</string>
+    <string name="scanner_reset">রিসেট</string>
+    <string name="mfs_summary_title">দিনশেষে MFS হিসাব (বিকাশ/নগদ • ঐচ্ছিক)</string>
+    <string name="ai_key_missing">সেটিংস থেকে আপনার Gemini API Key সেট করুন</string>
+    <string name="camera_permission_needed">বারকোড ও QR স্ক্যান করতে ক্যামেরার অনুমতি দিন</string>
+    <string name="grant_permission">অনুমতি দিন</string>
+    <string name="app_lock_title">অ্যাপ লক</string>
+    <string name="app_lock_subtitle">চালিয়ে যেতে PIN দিন অথবা বায়োমেট্রিক ব্যবহার করুন</string>
+</resources>

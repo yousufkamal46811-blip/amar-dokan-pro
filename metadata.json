@@ -1,0 +1,6 @@
+{
+  "name": "Amar Dokan Pro",
+  "description": "Offline-first Bangla POS, inventory, due ledger, subscription tracker, live QR/barcode scanner with giant counter, Gemini AI entry, and Bluetooth receipt printing.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
