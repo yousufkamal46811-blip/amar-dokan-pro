@@ -1,18 +1,26 @@
 package com.example.ui
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.content.pm.PackageManager
+import android.hardware.camera2.CaptureRequest
 import android.media.AudioManager
 import android.media.ToneGenerator
+import android.os.SystemClock
 import android.util.Size
+import android.view.MotionEvent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.OptIn
+import androidx.camera.camera2.interop.Camera2Interop
+import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ExperimentalGetImage
+import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
+import androidx.camera.core.resolutionselector.AspectRatioStrategy
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
@@ -67,6 +75,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -98,9 +107,16 @@ import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.common.InputImage
 import kotlinx.coroutines.delay
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
-@OptIn(ExperimentalGetImage::class)
+private const val PER_CODE_COOLDOWN_MS = 900L
+private const val COOLDOWN_PRUNE_THRESHOLD = 128
+
+@SuppressLint("ClickableViewAccessibility")
+@OptIn(ExperimentalGetImage::class, ExperimentalCamera2Interop::class)
 @Composable
 fun ScannerScreen(
     scannerState: ScannerOverlayState,
@@ -128,9 +144,13 @@ fun ScannerScreen(
         )
     }
     var torchEnabled by remember { mutableStateOf(false) }
+    var hasFlashUnit by remember { mutableStateOf(false) }
     var cameraRef by remember { mutableStateOf<Camera?>(null) }
+    var cameraProviderRef by remember { mutableStateOf<ProcessCameraProvider?>(null) }
     var popTrigger by remember { mutableStateOf(false) }
     var showBulkKeypad by remember { mutableStateOf(false) }
+    val lastScanByCode = remember { ConcurrentHashMap<String, Long>() }
+    val isDisposed = remember { AtomicBoolean(false) }
 
     val toneGenerator = remember {
         runCatching { ToneGenerator(AudioManager.STREAM_MUSIC, 85) }.getOrNull()
@@ -167,11 +187,15 @@ fun ScannerScreen(
                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
             }
             if (scannerState.soundEnabled) {
-                runCatching { toneGenerator?.startTone(ToneGenerator.TONE_PROP_BEEP, 90) }
+                runCatching { toneGenerator?.startTone(ToneGenerator.TONE_PROP_BEEP, 80) }
             }
             Unit
         }
     }
+
+    val currentOnCodeScanned by rememberUpdatedState(onCodeScanned)
+    val currentTriggerFeedback by rememberUpdatedState(triggerFeedback)
+    val currentPendingUnknown by rememberUpdatedState(scannerState.pendingUnknownCode)
 
     Box(
         modifier = Modifier
@@ -196,7 +220,13 @@ fun ScannerScreen(
             }
 
             DisposableEffect(Unit) {
+                isDisposed.set(false)
                 onDispose {
+                    isDisposed.set(true)
+                    runCatching {
+                        if (torchEnabled) cameraRef?.cameraControl?.enableTorch(false)
+                    }
+                    runCatching { cameraProviderRef?.unbindAll() }
                     runCatching { mlKitScanner.close() }
                     scannerExecutor.shutdown()
                 }
@@ -204,58 +234,157 @@ fun ScannerScreen(
 
             AndroidView(
                 factory = { ctx ->
-                    val previewView = PreviewView(ctx)
+                    val mainExecutor = ContextCompat.getMainExecutor(ctx)
+                    val previewView = PreviewView(ctx).apply {
+                        implementationMode = PreviewView.ImplementationMode.PERFORMANCE
+                        scaleType = PreviewView.ScaleType.FILL_CENTER
+                    }
+
+                    previewView.setOnTouchListener { view, event ->
+                        if (event.action == MotionEvent.ACTION_UP) {
+                            val camera = cameraRef ?: return@setOnTouchListener false
+                            val point = previewView.meteringPointFactory.createPoint(event.x, event.y)
+                            val action = FocusMeteringAction.Builder(
+                                point,
+                                FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE
+                            )
+                                .setAutoCancelDuration(3, TimeUnit.SECONDS)
+                                .build()
+                            runCatching { camera.cameraControl.startFocusAndMetering(action) }
+                            view.performClick()
+                        }
+                        true
+                    }
+
                     val cameraProviderFuture = ProcessCameraProvider.getInstance(ctx)
                     cameraProviderFuture.addListener({
+                        if (isDisposed.get()) return@addListener
                         val provider = cameraProviderFuture.get()
-                        val preview = Preview.Builder().build().also {
+                        cameraProviderRef = provider
+
+                        val previewBuilder = Preview.Builder()
+                        Camera2Interop.Extender(previewBuilder)
+                            .setCaptureRequestOption(
+                                CaptureRequest.CONTROL_AF_MODE,
+                                CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
+                            )
+                            .setCaptureRequestOption(
+                                CaptureRequest.CONTROL_AE_MODE,
+                                CaptureRequest.CONTROL_AE_MODE_ON
+                            )
+                        val preview = previewBuilder.build().also {
                             it.setSurfaceProvider(previewView.surfaceProvider)
                         }
+
                         val resolutionSelector = ResolutionSelector.Builder()
+                            .setAspectRatioStrategy(AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY)
                             .setResolutionStrategy(
                                 ResolutionStrategy(
                                     Size(1280, 720),
-                                    ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
+                                    ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER
                                 )
                             )
                             .build()
-                        val analysis = ImageAnalysis.Builder()
+
+                        val analysisBuilder = ImageAnalysis.Builder()
                             .setResolutionSelector(resolutionSelector)
+                            .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
                             .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                            .build()
+                        Camera2Interop.Extender(analysisBuilder)
+                            .setCaptureRequestOption(
+                                CaptureRequest.CONTROL_AF_MODE,
+                                CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
+                            )
+                            .setCaptureRequestOption(
+                                CaptureRequest.CONTROL_AE_MODE,
+                                CaptureRequest.CONTROL_AE_MODE_ON
+                            )
+                        val analysis = analysisBuilder.build()
 
                         analysis.setAnalyzer(scannerExecutor) { imageProxy ->
-                            val mediaImage = imageProxy.image
-                            if (mediaImage != null) {
+                            var handedOffToTask = false
+                            try {
+                                if (isDisposed.get() || currentPendingUnknown != null) return@setAnalyzer
+                                val mediaImage = imageProxy.image ?: return@setAnalyzer
                                 val input = InputImage.fromMediaImage(
                                     mediaImage,
                                     imageProxy.imageInfo.rotationDegrees
                                 )
                                 mlKitScanner.process(input)
-                                    .addOnSuccessListener { barcodes ->
-                                        val firstVal = barcodes.firstOrNull()?.rawValue
-                                        if (!firstVal.isNullOrBlank()) {
-                                            onCodeScanned(firstVal, triggerFeedback)
+                                    .addOnSuccessListener(scannerExecutor) { barcodes ->
+                                        if (isDisposed.get() || currentPendingUnknown != null) return@addOnSuccessListener
+                                        val code = barcodes.firstOrNull { !it.rawValue.isNullOrBlank() }
+                                            ?.rawValue
+                                            ?.trim()
+                                            ?: return@addOnSuccessListener
+
+                                        val now = SystemClock.elapsedRealtime()
+                                        val lastHit = lastScanByCode[code] ?: 0L
+                                        if (lastHit > 0L && (now - lastHit) < PER_CODE_COOLDOWN_MS) {
+                                            return@addOnSuccessListener
+                                        }
+                                        if (lastScanByCode.size > COOLDOWN_PRUNE_THRESHOLD) {
+                                            val cutoff = now - PER_CODE_COOLDOWN_MS * 2
+                                            lastScanByCode.entries.removeIf { it.value < cutoff }
+                                        }
+                                        lastScanByCode[code] = now
+
+                                        // Keep UI/DB work off the analyzer thread
+                                        mainExecutor.execute {
+                                            if (!isDisposed.get()) {
+                                                currentOnCodeScanned(code, currentTriggerFeedback)
+                                            }
                                         }
                                     }
-                                    .addOnCompleteListener {
-                                        imageProxy.close()
+                                    .addOnCompleteListener(scannerExecutor) {
+                                        try {
+                                            // No-op; ensure frame is always released for KEEP_ONLY_LATEST
+                                        } finally {
+                                            imageProxy.close()
+                                        }
                                     }
-                            } else {
-                                imageProxy.close()
+                                handedOffToTask = true
+                            } catch (_: Throwable) {
+                                // Ignore transient teardown/image errors and release proxy in finally
+                            } finally {
+                                if (!handedOffToTask) {
+                                    imageProxy.close()
+                                }
                             }
                         }
 
                         runCatching {
                             provider.unbindAll()
-                            cameraRef = provider.bindToLifecycle(
+                            val camera = provider.bindToLifecycle(
                                 lifecycleOwner,
                                 CameraSelector.DEFAULT_BACK_CAMERA,
                                 preview,
                                 analysis
                             )
+                            cameraRef = camera
+                            hasFlashUnit = camera.cameraInfo.hasFlashUnit()
+
+                            // Initial center autofocus lock inside the reticle, auto-cancelling back to continuous AF
+                            previewView.post {
+                                if (isDisposed.get()) return@post
+                                val width = previewView.width.toFloat()
+                                val height = previewView.height.toFloat()
+                                if (width > 0f && height > 0f) {
+                                    val centerPoint = previewView.meteringPointFactory.createPoint(
+                                        width * 0.5f,
+                                        height * 0.42f
+                                    )
+                                    val afAction = FocusMeteringAction.Builder(
+                                        centerPoint,
+                                        FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE
+                                    )
+                                        .setAutoCancelDuration(3, TimeUnit.SECONDS)
+                                        .build()
+                                    runCatching { camera.cameraControl.startFocusAndMetering(afAction) }
+                                }
+                            }
                         }
-                    }, ContextCompat.getMainExecutor(ctx))
+                    }, mainExecutor)
                     previewView
                 },
                 modifier = Modifier.fillMaxSize()
@@ -361,15 +490,24 @@ fun ScannerScreen(
                     Surface(shape = CircleShape, color = Color.Black.copy(alpha = 0.55f)) {
                         IconButton(
                             onClick = {
-                                torchEnabled = !torchEnabled
-                                cameraRef?.cameraControl?.enableTorch(torchEnabled)
+                                val camera = cameraRef
+                                if (camera != null && hasFlashUnit) {
+                                    val next = !torchEnabled
+                                    torchEnabled = next
+                                    runCatching { camera.cameraControl.enableTorch(next) }
+                                }
                             },
+                            enabled = hasFlashUnit,
                             modifier = Modifier.testTag("scanner_torch_button")
                         ) {
                             Icon(
                                 if (torchEnabled) Icons.Filled.FlashOn else Icons.Filled.FlashOff,
                                 contentDescription = "টর্চ",
-                                tint = if (torchEnabled) AmberBright else Color.White
+                                tint = when {
+                                    !hasFlashUnit -> Color.White.copy(alpha = 0.35f)
+                                    torchEnabled -> AmberBright
+                                    else -> Color.White
+                                }
                             )
                         }
                     }
@@ -594,7 +732,7 @@ fun ScannerScreen(
                     } else {
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            "ক্যামেরার সামনে QR বা বারকোড ধরুন (১.২ সেকেন্ড কুলডাউন)",
+                            "ক্যামেরার সামনে QR বা বারকোড ধরুন (০.৯ সেকেন্ড কুলডাউন • ট্যাপ করে ফোকাস করুন)",
                             color = Color.White.copy(alpha = 0.72f),
                             style = MaterialTheme.typography.bodySmall
                         )
@@ -607,7 +745,10 @@ fun ScannerScreen(
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 FilledTonalButton(
-                    onClick = onResetCount,
+                    onClick = {
+                        lastScanByCode.clear()
+                        onResetCount()
+                    },
                     modifier = Modifier
                         .weight(1f)
                         .height(50.dp)

@@ -2,6 +2,7 @@ package com.example.ui
 
 import android.app.Application
 import android.net.Uri
+import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.ai.GeminiAccountingClient
@@ -327,7 +328,11 @@ class PosViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(scanner = it.scanner.copy(hapticEnabled = !it.scanner.hapticEnabled)) }
     }
 
+    private val lastScanByCode = mutableMapOf<String, Long>()
+    private val perCodeCooldownMs = 900L
+
     fun resetScanCount() {
+        lastScanByCode.clear()
         _uiState.update {
             it.copy(
                 scanner = ScannerOverlayState(
@@ -349,10 +354,12 @@ class PosViewModel(application: Application) : AndroidViewModel(application) {
     fun onBarcodeScanned(rawCode: String, onFeedback: () -> Unit) {
         val code = rawCode.trim()
         if (code.isEmpty()) return
-        val now = System.currentTimeMillis()
-        val sc = _uiState.value.scanner
-        if (code == sc.lastCode && (now - sc.lastScanTimestamp) < 1200L) return
+        val now = SystemClock.elapsedRealtime()
+        val lastForCode = lastScanByCode[code] ?: 0L
+        if (lastForCode > 0L && (now - lastForCode) < perCodeCooldownMs) return
+        lastScanByCode[code] = now
 
+        val sc = _uiState.value.scanner
         val qtyDelta = sc.activeMultiplier
         _uiState.update { it.copy(scanner = it.scanner.copy(lastCode = code, lastScanTimestamp = now)) }
         onFeedback()
