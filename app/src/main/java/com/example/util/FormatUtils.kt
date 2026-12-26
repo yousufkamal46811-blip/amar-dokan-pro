@@ -58,7 +58,13 @@ object FormatUtils {
             appendLine("মোট বিল: ${formatTaka(sale.subtotal)}")
             if (sale.discount > 0) appendLine("ছাড়: -${formatTaka(sale.discount)}")
             appendLine("*সর্বমোট: ${formatTaka(sale.total)}*")
-            appendLine("পরিশোধ (${sale.paymentMethod.labelBn}): ${formatTaka(sale.paidAmount)}")
+            if (sale.secondaryPaymentMethod != null && sale.secondaryPaidAmount > 0) {
+                val primaryPaid = (sale.paidAmount - sale.secondaryPaidAmount).coerceAtLeast(0.0)
+                appendLine("পরিশোধ (${sale.paymentMethod.labelBn}): ${formatTaka(primaryPaid)}")
+                appendLine("পরিশোধ (${sale.secondaryPaymentMethod.labelBn}): ${formatTaka(sale.secondaryPaidAmount)}")
+            } else {
+                appendLine("পরিশোধ (${sale.paymentMethod.labelBn}): ${formatTaka(sale.paidAmount)}")
+            }
             if (sale.dueAmount > 0) appendLine("বাকি: ${formatTaka(sale.dueAmount)}")
             appendLine()
             append("ধন্যবাদ, আবার আসবেন!")

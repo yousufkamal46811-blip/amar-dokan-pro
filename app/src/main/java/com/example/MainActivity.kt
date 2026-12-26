@@ -143,13 +143,17 @@ private fun AmarDokanApp(viewModel: PosViewModel) {
             onBack = { currentRoute = AppRoute.HOME },
             onGoToCart = { currentRoute = AppRoute.POS },
             onModeChange = { viewModel.setScannerMode(it) },
+            onQtyModeChange = { viewModel.setScannerQtyMode(it) },
+            onBulkQtyChange = { viewModel.setScannerBulkQty(it) },
+            onToggleSound = { viewModel.toggleScannerSound() },
+            onToggleHaptic = { viewModel.toggleScannerHaptic() },
             onResetCount = { viewModel.resetScanCount() },
             onCodeScanned = { code, feedback -> viewModel.onBarcodeScanned(code, feedback) },
             onDismissUnknown = { viewModel.dismissPendingUnknownCode() },
             onQuickSaveProduct = { product ->
                 viewModel.saveProduct(product) { saved ->
                     if (state.scanner.mode == ScannerMode.SALE) {
-                        viewModel.addToCart(saved, 1)
+                        viewModel.addToCart(saved, state.scanner.activeMultiplier)
                     }
                 }
             }
@@ -266,8 +270,8 @@ private fun AmarDokanApp(viewModel: PosViewModel) {
                     onRemoveCartItem = { viewModel.removeCartItem(it) },
                     onClearCart = { viewModel.clearCart() },
                     onSelectCustomer = { viewModel.selectCartCustomer(it) },
-                    onCompleteSale = { disc, paid, method, note ->
-                        viewModel.completeSale(disc, paid, method, note)
+                    onCompleteSale = { disc, paid, method, secMethod, secPaid, note ->
+                        viewModel.completeSale(disc, paid, method, secMethod, secPaid, note)
                     },
                     onPrintSale = { viewModel.printSale(it) },
                     onDismissLastSale = { viewModel.dismissLastSaleDialog() },
@@ -336,6 +340,8 @@ private fun AmarDokanApp(viewModel: PosViewModel) {
                     onTestPrint = { viewModel.testPrint() },
                     onExportBackup = { viewModel.exportBackup(it) },
                     onImportBackup = { viewModel.importBackup(it) },
+                    onAttemptCloudSync = { viewModel.attemptCloudSync() },
+                    onClearSyncQueue = { viewModel.clearCloudSyncQueue() },
                     onLockNow = { viewModel.lockAppNow() }
                 )
 

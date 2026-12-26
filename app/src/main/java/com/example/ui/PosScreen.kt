@@ -1,10 +1,13 @@
 package com.example.ui
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
@@ -49,6 +52,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -58,7 +62,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -74,6 +81,7 @@ import com.example.ui.theme.CrimsonError
 import com.example.ui.theme.EmeraldPrimary
 import com.example.util.FormatUtils
 import com.example.util.PdfMemoGenerator
+import com.example.util.PhotoUtils
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -85,7 +93,14 @@ fun PosScreen(
     onRemoveCartItem: (Long) -> Unit,
     onClearCart: () -> Unit,
     onSelectCustomer: (Customer?) -> Unit,
-    onCompleteSale: (discount: Double, paidAmount: Double, method: PaymentMethod, note: String) -> Unit,
+    onCompleteSale: (
+        discount: Double,
+        paidAmount: Double,
+        method: PaymentMethod,
+        secondaryMethod: PaymentMethod?,
+        secondaryPaid: Double,
+        note: String
+    ) -> Unit,
     onPrintSale: (Sale) -> Unit,
     onDismissLastSale: () -> Unit,
     onQuickAddProduct: (Product) -> Unit
@@ -188,6 +203,9 @@ fun PosScreen(
                                 } else MaterialTheme.colorScheme.surface
                             )
                         ) {
+                            val thumb = remember(product.productPhotoPath) {
+                                if (product.productPhotoPath.isNotBlank()) PhotoUtils.loadThumbnail(product.productPhotoPath, 120) else null
+                            }
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -195,6 +213,17 @@ fun PosScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
+                                if (thumb != null) {
+                                    Image(
+                                        bitmap = thumb.asImageBitmap(),
+                                        contentDescription = product.name,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                    )
+                                    Spacer(Modifier.width(10.dp))
+                                }
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         product.name,
@@ -212,6 +241,21 @@ fun PosScreen(
                                         style = MaterialTheme.typography.bodySmall,
                                         color = if (product.isLowStock) CrimsonError else MaterialTheme.colorScheme.onSurfaceVariant
                                     )
+                                    if (product.isExpired) {
+                                        Text(
+                                            "মেয়াদোত্তীর্ণ!",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = CrimsonError,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    } else if (product.isExpiringSoon) {
+                                        Text(
+                                            "মেয়াদ বাকি ${product.daysToExpiry} দিন",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = com.example.ui.theme.AmberAccent,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
                                 }
                                 Spacer(Modifier.width(10.dp))
                                 Column(horizontalAlignment = Alignment.End) {
@@ -302,18 +346,29 @@ fun PosScreen(
         var paidStr by remember { mutableStateOf("") }
         var noteStr by remember { mutableStateOf("") }
         var method by remember { mutableStateOf(PaymentMethod.CASH) }
+        var splitEnabled by remember { mutableStateOf(false) }
+        var secondaryMethod by remember { mutableStateOf(PaymentMethod.BKASH) }
+        var secondaryPaidStr by remember { mutableStateOf("") }
         var showCustomerMenu by remember { mutableStateOf(false) }
 
         val subtotal = state.cartSubtotal
         val discount = (discountStr.toDoubleOrNull() ?: 0.0).coerceIn(0.0, subtotal)
         val total = (subtotal - discount).coerceAtLeast(0.0)
         val estProfit = state.cart.sumOf { it.lineProfit } - discount
-        val paidVal = if (paidStr.isBlank() && method != PaymentMethod.DUE) total else (paidStr.toDoubleOrNull() ?: 0.0)
+        val secPaidVal = if (splitEnabled) (secondaryPaidStr.toDoubleOrNull() ?: 0.0).coerceAtLeast(0.0) else 0.0
+        val paidVal = if (paidStr.isBlank() && method != PaymentMethod.DUE) {
+            (total - secPaidVal).coerceAtLeast(0.0)
+        } else {
+            (paidStr.toDoubleOrNull() ?: 0.0).coerceAtLeast(0.0)
+        }
+        val totalPaidPreview = paidVal + secPaidVal
+        val duePreview = (total - totalPaidPreview).coerceAtLeast(0.0)
 
         ModalBottomSheet(onDismissRequest = { showCheckoutSheet = false }) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp)
                     .padding(bottom = 28.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -372,7 +427,12 @@ fun PosScreen(
                     PaymentMethod.entries.forEach { pm ->
                         FilterChip(
                             selected = method == pm,
-                            onClick = { method = pm },
+                            onClick = {
+                                method = pm
+                                if (secondaryMethod == pm) {
+                                    secondaryMethod = PaymentMethod.entries.first { it != pm && it != PaymentMethod.DUE }
+                                }
+                            },
                             label = { Text(pm.labelBn) },
                             colors = FilterChipDefaults.filterChipColors(
                                 selectedContainerColor = MaterialTheme.colorScheme.primaryContainer
@@ -380,6 +440,59 @@ fun PosScreen(
                             modifier = Modifier.testTag("pay_method_${pm.code.lowercase()}")
                         )
                     }
+                }
+
+                // Split Payment Toggle
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("স্প্লিট পেমেন্ট", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            "দুই মাধ্যমে একসাথে বিল পরিশোধ (যেমন: ক্যাশ + বিকাশ)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = splitEnabled,
+                        onCheckedChange = { enabled ->
+                            splitEnabled = enabled
+                            if (enabled && (secondaryMethod == method || secondaryMethod == PaymentMethod.DUE)) {
+                                secondaryMethod = PaymentMethod.entries.first { it != method && it != PaymentMethod.DUE }
+                            }
+                        },
+                        modifier = Modifier.testTag("split_payment_switch")
+                    )
+                }
+
+                if (splitEnabled) {
+                    val secondaryOptions = PaymentMethod.entries.filter { it != method && it != PaymentMethod.DUE }
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        secondaryOptions.forEach { pm ->
+                            FilterChip(
+                                selected = secondaryMethod == pm,
+                                onClick = { secondaryMethod = pm },
+                                label = { Text("২য়: ${pm.labelBn}") },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer
+                                ),
+                                modifier = Modifier.testTag("secondary_pay_${pm.code.lowercase()}")
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = secondaryPaidStr,
+                        onValueChange = { secondaryPaidStr = it },
+                        label = { Text("২য় মাধ্যমে জমা — ${secondaryMethod.labelBn} (৳)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("secondary_paid_input")
+                    )
                 }
 
                 // Customer Selector (especially useful for বাকি)
@@ -422,8 +535,11 @@ fun PosScreen(
                     OutlinedTextField(
                         value = paidStr,
                         onValueChange = { paidStr = it },
-                        label = { Text("জমা (৳)") },
-                        placeholder = { Text(if (method == PaymentMethod.DUE) "0" else FormatUtils.formatNumber(total)) },
+                        label = { Text(if (splitEnabled) "১ম জমা — ${method.labelBn} (৳)" else "জমা (৳)") },
+                        placeholder = {
+                            val hint = if (method == PaymentMethod.DUE) 0.0 else (total - secPaidVal).coerceAtLeast(0.0)
+                            Text(FormatUtils.formatNumber(hint))
+                        },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
                         modifier = Modifier.weight(1f)
@@ -451,6 +567,14 @@ fun PosScreen(
                         color = EmeraldPrimary
                     )
                 }
+                if (splitEnabled || duePreview > 0.0) {
+                    Text(
+                        "মোট জমা: ${FormatUtils.formatTaka(totalPaidPreview)}  •  বাকি: ${FormatUtils.formatTaka(duePreview)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (duePreview > 0.0) CrimsonError else CashGreen,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
                 if (!state.isStaffMode) {
                     Text(
                         "আনুমানিক লাভ: ${FormatUtils.formatTaka(estProfit)}",
@@ -461,7 +585,15 @@ fun PosScreen(
 
                 Button(
                     onClick = {
-                        onCompleteSale(discount, paidVal, method, noteStr)
+                        val useSplit = splitEnabled && secPaidVal > 0.0
+                        onCompleteSale(
+                            discount,
+                            paidVal,
+                            method,
+                            if (useSplit) secondaryMethod else null,
+                            if (useSplit) secPaidVal else 0.0,
+                            noteStr
+                        )
                         showCheckoutSheet = false
                     },
                     modifier = Modifier
@@ -535,6 +667,12 @@ fun SaleReceiptDialog(
                 Text("ক্রেতা: ${sale.customerName}", style = MaterialTheme.typography.bodyMedium)
                 Text("মোট বিল: ${FormatUtils.formatTaka(sale.total)}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 Text("পরিশোধ (${sale.paymentMethod.labelBn}): ${FormatUtils.formatTaka(sale.paidAmount)}", style = MaterialTheme.typography.bodySmall)
+                if (sale.secondaryPaymentMethod != null && sale.secondaryPaidAmount > 0) {
+                    Text(
+                        "পরিশোধ (${sale.secondaryPaymentMethod.labelBn}): ${FormatUtils.formatTaka(sale.secondaryPaidAmount)}",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
                 if (sale.dueAmount > 0) {
                     Text("বাকি: ${FormatUtils.formatTaka(sale.dueAmount)}", color = CrimsonError, fontWeight = FontWeight.Bold)
                 }

@@ -133,7 +133,7 @@ fun HomeScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = if (isStaff) "স্টাফ ভিউ • লাভ লুকানো" else "মালিক ড্যাশবোর্ড • অফলাইন রেডি",
+                                text = if (isStaff) "SALES_MANAGER ভিউ • ক্রয়মূল্য, MFS ও লাভ লুকানো" else "OWNER ড্যাশবোর্ড • অফলাইন রেডি",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = Color.White.copy(alpha = 0.85f)
                             )
@@ -156,7 +156,7 @@ fun HomeScreen(
                                 )
                                 Spacer(Modifier.width(6.dp))
                                 Text(
-                                    text = if (isStaff) "স্টাফ" else "মালিক",
+                                    text = if (isStaff) "SALES_MANAGER" else "OWNER",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = Color.White,
                                     fontWeight = FontWeight.Bold
@@ -307,101 +307,134 @@ fun HomeScreen(
             }
         }
 
-        // Optional Simplified End-of-Day MFS Summary (NO float lock!)
-        item {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
+        // Optional Simplified End-of-Day MFS Summary (OWNER only — hidden for SALES_MANAGER, NO float lock!)
+        if (!isStaff) {
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+                ) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "দিনশেষে MFS হিসাব (বিকাশ/নগদ • ঐচ্ছিক)",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "বিকাশ ${FormatUtils.formatTaka(state.mfsSummary.bkashTotal)}  •  নগদ ${FormatUtils.formatTaka(state.mfsSummary.nagadTotal)}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            FilledTonalButton(
+                                onClick = { showMfsEditor = !showMfsEditor },
+                                modifier = Modifier.testTag("toggle_mfs_editor_button")
+                            ) {
+                                Text(if (showMfsEditor) "বন্ধ" else "লিখুন")
+                            }
+                        }
+
+                        if (state.mfsSummary.note.isNotBlank() && !showMfsEditor) {
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = "নোট: ${state.mfsSummary.note}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+
+                        if (showMfsEditor) {
+                            Spacer(Modifier.height(12.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                OutlinedTextField(
+                                    value = bkashInput,
+                                    onValueChange = { bkashInput = it },
+                                    label = { Text("বিকাশ (৳)", color = BkashPink) },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                    singleLine = true,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("mfs_bkash_input")
+                                )
+                                OutlinedTextField(
+                                    value = nagadInput,
+                                    onValueChange = { nagadInput = it },
+                                    label = { Text("নগদ (৳)", color = NagadOrange) },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                    singleLine = true,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("mfs_nagad_input")
+                                )
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            OutlinedTextField(
+                                value = mfsNoteInput,
+                                onValueChange = { mfsNoteInput = it },
+                                label = { Text("দিনশেষের সংক্ষিপ্ত নোট (ঐচ্ছিক)") },
+                                singleLine = true,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("mfs_note_input")
+                            )
+                            Spacer(Modifier.height(10.dp))
+                            Button(
+                                onClick = {
+                                    onSaveMfsSummary(
+                                        bkashInput.toDoubleOrNull() ?: 0.0,
+                                        nagadInput.toDoubleOrNull() ?: 0.0,
+                                        mfsNoteInput
+                                    )
+                                    showMfsEditor = false
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("mfs_save_button"),
+                                colors = ButtonDefaults.buttonColors(containerColor = EmeraldPrimary)
+                            ) {
+                                Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("MFS সারাংশ সংরক্ষণ করুন")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Near-expiry Products Alert Strip
+        if (metrics.expiringProductsCount > 0) {
+            item {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onOpenInventory() },
+                    colors = CardDefaults.cardColors(containerColor = CrimsonError.copy(alpha = 0.1f))
+                ) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.padding(14.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "দিনশেষে MFS হিসাব (বিকাশ/নগদ • ঐচ্ছিক)",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = "বিকাশ ${FormatUtils.formatTaka(state.mfsSummary.bkashTotal)}  •  নগদ ${FormatUtils.formatTaka(state.mfsSummary.nagadTotal)}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        FilledTonalButton(
-                            onClick = { showMfsEditor = !showMfsEditor },
-                            modifier = Modifier.testTag("toggle_mfs_editor_button")
-                        ) {
-                            Text(if (showMfsEditor) "বন্ধ" else "লিখুন")
-                        }
-                    }
-
-                    if (state.mfsSummary.note.isNotBlank() && !showMfsEditor) {
-                        Spacer(Modifier.height(6.dp))
+                        Icon(
+                            Icons.Filled.WarningAmber,
+                            contentDescription = "মেয়াদ সতর্কতা",
+                            tint = CrimsonError,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
                         Text(
-                            text = "নোট: ${state.mfsSummary.note}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.primary
+                            "${metrics.expiringProductsCount}টি পণ্যের মেয়াদ শেষ বা আসন্ন! স্টকে গিয়ে দেখুন",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = CrimsonError,
+                            fontWeight = FontWeight.Bold
                         )
-                    }
-
-                    if (showMfsEditor) {
-                        Spacer(Modifier.height(12.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            OutlinedTextField(
-                                value = bkashInput,
-                                onValueChange = { bkashInput = it },
-                                label = { Text("বিকাশ (৳)", color = BkashPink) },
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                                singleLine = true,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("mfs_bkash_input")
-                            )
-                            OutlinedTextField(
-                                value = nagadInput,
-                                onValueChange = { nagadInput = it },
-                                label = { Text("নগদ (৳)", color = NagadOrange) },
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                                singleLine = true,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("mfs_nagad_input")
-                            )
-                        }
-                        Spacer(Modifier.height(8.dp))
-                        OutlinedTextField(
-                            value = mfsNoteInput,
-                            onValueChange = { mfsNoteInput = it },
-                            label = { Text("দিনশেষের সংক্ষিপ্ত নোট (ঐচ্ছিক)") },
-                            singleLine = true,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("mfs_note_input")
-                        )
-                        Spacer(Modifier.height(10.dp))
-                        Button(
-                            onClick = {
-                                onSaveMfsSummary(
-                                    bkashInput.toDoubleOrNull() ?: 0.0,
-                                    nagadInput.toDoubleOrNull() ?: 0.0,
-                                    mfsNoteInput
-                                )
-                                showMfsEditor = false
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("mfs_save_button"),
-                            colors = ButtonDefaults.buttonColors(containerColor = EmeraldPrimary)
-                        ) {
-                            Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text("MFS সারাংশ সংরক্ষণ করুন")
-                        }
                     }
                 }
             }
@@ -488,8 +521,13 @@ fun HomeScreen(
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold
                             )
+                            val paymentLabel = if (sale.secondaryPaymentMethod != null && sale.secondaryPaidAmount > 0) {
+                                "${sale.paymentMethod.labelBn} + ${sale.secondaryPaymentMethod.labelBn}"
+                            } else {
+                                sale.paymentMethod.labelBn
+                            }
                             Text(
-                                "${sale.invoiceNo} • ${sale.paymentMethod.labelBn} • ${FormatUtils.formatDateTime(sale.createdAt)}",
+                                "${sale.invoiceNo} • $paymentLabel • ${FormatUtils.formatDateTime(sale.createdAt)}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,

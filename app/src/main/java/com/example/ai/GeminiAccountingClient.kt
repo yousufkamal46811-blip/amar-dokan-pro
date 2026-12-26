@@ -168,7 +168,16 @@ class GeminiAccountingClient {
             .post(payload.toString().toRequestBody(jsonMediaType))
             .build()
 
-        client.newCall(request).execute().use { response ->
+        val response = try {
+            client.newCall(request).execute()
+        } catch (_: java.net.UnknownHostException) {
+            throw IllegalStateException("ইন্টারনেট সংযোগ নেই — অফলাইন POS চালু আছে")
+        } catch (_: java.net.SocketTimeoutException) {
+            throw IllegalStateException("সার্ভার থেকে উত্তর আসতে দেরি হচ্ছে — অফলাইন POS চালু আছে")
+        } catch (e: java.io.IOException) {
+            throw IllegalStateException("নেটওয়ার্ক ত্রুটি — অফলাইন POS চালু আছে (${e.localizedMessage ?: ""})")
+        }
+        response.use { response ->
             val bodyStr = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
                 val message = runCatching {

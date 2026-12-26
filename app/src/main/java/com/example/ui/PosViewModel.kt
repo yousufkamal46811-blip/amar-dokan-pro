@@ -18,8 +18,11 @@ import com.example.data.PaymentMethod
 import com.example.data.PosDatabase
 import com.example.data.PreferencesManager
 import com.example.data.Product
+import com.example.data.CloudSyncManager
+import com.example.data.CloudSyncState
 import com.example.data.Sale
 import com.example.data.ScannerMode
+import com.example.data.ScannerQtyMode
 import com.example.data.ShopSettings
 import com.example.data.SubscriptionItem
 import com.example.data.Supplier
@@ -33,14 +36,22 @@ import kotlinx.coroutines.launch
 
 data class ScannerOverlayState(
     val mode: ScannerMode = ScannerMode.SALE,
+    val qtyMode: ScannerQtyMode = ScannerQtyMode.QUICK_ONE,
+    val bulkQty: Int = 10,
+    val soundEnabled: Boolean = true,
+    val hapticEnabled: Boolean = true,
     val totalScanCount: Int = 0,
+    val totalPiecesCount: Int = 0,
     val lastCode: String = "",
     val lastProductName: String = "",
     val lastProductCount: Int = 0,
+    val lastScanDeltaQty: Int = 1,
     val perCodeCounts: Map<String, Int> = emptyMap(),
     val pendingUnknownCode: String? = null,
     val lastScanTimestamp: Long = 0L
-)
+) {
+    val activeMultiplier: Int get() = if (qtyMode == ScannerQtyMode.BULK) bulkQty.coerceAtLeast(1) else 1
+}
 
 data class PosUiState(
     val metrics: DashboardMetrics = DashboardMetrics(),
@@ -63,18 +74,20 @@ data class PosUiState(
     val ocrItems: List<OcrLineItem> = emptyList(),
     val aiError: String? = null,
     val pairedPrinters: List<PairedPrinter> = emptyList(),
+    val cloudSync: CloudSyncState = CloudSyncState(),
     val statusMessage: String? = null,
     val isBusy: Boolean = false
 ) {
     val cartSubtotal: Double get() = cart.sumOf { it.lineTotal }
     val cartItemCount: Int get() = cart.sumOf { it.qty }
-    val isStaffMode: Boolean get() = settings.staffMode
+    val isStaffMode: Boolean get() = settings.staffMode // SALES_MANAGER
 }
 
 class PosViewModel(application: Application) : AndroidViewModel(application) {
     private val db = PosDatabase.getInstance(application)
     private val prefs = PreferencesManager(application)
     private val backupManager = BackupManager(application, db)
+    private val cloudSyncManager = CloudSyncManager(application, db)
     val geminiClient = GeminiAccountingClient()
     val printerManager = BluetoothPrinterManager(application)
 
@@ -103,6 +116,7 @@ class PosViewModel(application: Application) : AndroidViewModel(application) {
             val subscriptions = db.getAllSubscriptions()
             val sales = db.getRecentSales(40)
             val mfs = db.getMfsSummary()
+            val syncState = cloudSyncManager.refreshState(_uiState.value.settings.syncEnabled)
             _uiState.update {
                 it.copy(
                     metrics = metrics,
@@ -113,7 +127,8 @@ class PosViewModel(application: Application) : AndroidViewModel(application) {
                     expenses = expenses,
                     subscriptions = subscriptions,
                     recentSales = sales,
-                    mfsSummary = mfs
+                    mfsSummary = mfs,
+                    cloudSync = syncState
                 )
             }
         }
@@ -142,14 +157,33 @@ class PosViewModel(application: Application) : AndroidViewModel(application) {
     fun saveSettings(updated: ShopSettings, message: String = "সেটিংস সংরক্ষিত হয়েছে") {
         prefs.saveSettings(updated)
         _uiState.update { it.copy(settings = updated, statusMessage = message) }
+        refreshAll()
     }
 
-    fun toggleStaffMode(enableStaff: Boolean) {
-        val updated = _uiState.value.settings.copy(staffMode = enableStaff)
+    fun toggleStaffMode(enableSalesManager: Boolean) {
+        val updated = _uiState.value.settings.copy(staffMode = enableSalesManager)
         saveSettings(
             updated,
-            if (enableStaff) "স্টাফ মোড চালু হয়েছে (ক্রয়মূল্য ও লাভ লুকানো)" else "মালিক মোড চালু হয়েছে"
+            if (enableSalesManager)
+                "SALES_MANAGER মোড চালু (ক্রয়মূল্য, MFS ও লাভ লুকানো)"
+            else
+                "OWNER মোড চালু হয়েছে"
         )
+    }
+
+    fun attemptCloudSync() {
+        viewModelScope.launch {
+            val result = cloudSyncManager.attemptFlushQueue(_uiState.value.settings)
+            _uiState.update { it.copy(cloudSync = result, statusMessage = result.message) }
+        }
+    }
+
+    fun clearCloudSyncQueue() {
+        viewModelScope.launch {
+            cloudSyncManager.clearQueue()
+            refreshAll()
+            showMessage("অফলাইন সিঙ্ক কিউ খালি করা হয়েছে")
+        }
     }
 
     // ---------------- PRODUCTS & INVENTORY ----------------
@@ -228,6 +262,8 @@ class PosViewModel(application: Application) : AndroidViewModel(application) {
         discount: Double,
         paidAmount: Double,
         paymentMethod: PaymentMethod,
+        secondaryPaymentMethod: PaymentMethod? = null,
+        secondaryPaidAmount: Double = 0.0,
         note: String = ""
     ) {
         val currentState = _uiState.value
@@ -242,6 +278,8 @@ class PosViewModel(application: Application) : AndroidViewModel(application) {
                 discount = discount,
                 paidAmount = paidAmount,
                 paymentMethod = paymentMethod,
+                secondaryPaymentMethod = secondaryPaymentMethod,
+                secondaryPaidAmount = secondaryPaidAmount,
                 note = note
             )
             _uiState.update {
@@ -266,10 +304,39 @@ class PosViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(scanner = it.scanner.copy(mode = mode)) }
     }
 
+    fun setScannerQtyMode(qtyMode: ScannerQtyMode) {
+        _uiState.update { it.copy(scanner = it.scanner.copy(qtyMode = qtyMode)) }
+    }
+
+    fun setScannerBulkQty(qty: Int) {
+        _uiState.update {
+            it.copy(
+                scanner = it.scanner.copy(
+                    bulkQty = qty.coerceIn(1, 9999),
+                    qtyMode = ScannerQtyMode.BULK
+                )
+            )
+        }
+    }
+
+    fun toggleScannerSound() {
+        _uiState.update { it.copy(scanner = it.scanner.copy(soundEnabled = !it.scanner.soundEnabled)) }
+    }
+
+    fun toggleScannerHaptic() {
+        _uiState.update { it.copy(scanner = it.scanner.copy(hapticEnabled = !it.scanner.hapticEnabled)) }
+    }
+
     fun resetScanCount() {
         _uiState.update {
             it.copy(
-                scanner = ScannerOverlayState(mode = it.scanner.mode)
+                scanner = ScannerOverlayState(
+                    mode = it.scanner.mode,
+                    qtyMode = it.scanner.qtyMode,
+                    bulkQty = it.scanner.bulkQty,
+                    soundEnabled = it.scanner.soundEnabled,
+                    hapticEnabled = it.scanner.hapticEnabled
+                )
             )
         }
         showMessage("স্ক্যান কাউন্টার রিসেট করা হয়েছে")
@@ -286,31 +353,35 @@ class PosViewModel(application: Application) : AndroidViewModel(application) {
         val sc = _uiState.value.scanner
         if (code == sc.lastCode && (now - sc.lastScanTimestamp) < 1200L) return
 
-        // Update timestamp immediately to prevent double-fire during IO lookup
+        val qtyDelta = sc.activeMultiplier
         _uiState.update { it.copy(scanner = it.scanner.copy(lastCode = code, lastScanTimestamp = now)) }
         onFeedback()
 
         viewModelScope.launch {
             val product = db.findProductByBarcode(code)
-            val newPerCode = _uiState.value.scanner.perCodeCounts.toMutableMap()
-            val updatedItemCount = (newPerCode[code] ?: 0) + 1
+            val currentSc = _uiState.value.scanner
+            val newPerCode = currentSc.perCodeCounts.toMutableMap()
+            val updatedItemCount = (newPerCode[code] ?: 0) + qtyDelta
             newPerCode[code] = updatedItemCount
-            val updatedTotal = _uiState.value.scanner.totalScanCount + 1
+            val updatedTotalScans = currentSc.totalScanCount + 1
+            val updatedTotalPieces = currentSc.totalPiecesCount + qtyDelta
 
             if (product != null) {
-                if (_uiState.value.scanner.mode == ScannerMode.SALE) {
-                    addToCart(product, 1)
+                if (currentSc.mode == ScannerMode.SALE) {
+                    addToCart(product, qtyDelta)
                 } else {
-                    db.adjustProductStock(product.id, 1)
+                    db.adjustProductStock(product.id, qtyDelta)
                     refreshAll()
                 }
                 _uiState.update {
                     it.copy(
                         scanner = it.scanner.copy(
-                            totalScanCount = updatedTotal,
+                            totalScanCount = updatedTotalScans,
+                            totalPiecesCount = updatedTotalPieces,
                             lastCode = code,
                             lastProductName = product.name,
                             lastProductCount = updatedItemCount,
+                            lastScanDeltaQty = qtyDelta,
                             perCodeCounts = newPerCode,
                             pendingUnknownCode = null,
                             lastScanTimestamp = now
@@ -321,10 +392,12 @@ class PosViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update {
                     it.copy(
                         scanner = it.scanner.copy(
-                            totalScanCount = updatedTotal,
+                            totalScanCount = updatedTotalScans,
+                            totalPiecesCount = updatedTotalPieces,
                             lastCode = code,
                             lastProductName = "নতুন কোড: $code",
                             lastProductCount = updatedItemCount,
+                            lastScanDeltaQty = qtyDelta,
                             perCodeCounts = newPerCode,
                             pendingUnknownCode = code,
                             lastScanTimestamp = now

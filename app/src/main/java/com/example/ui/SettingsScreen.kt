@@ -18,6 +18,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Backup
+import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Print
@@ -59,6 +60,8 @@ fun SettingsScreen(
     onTestPrint: () -> Unit,
     onExportBackup: (android.net.Uri) -> Unit,
     onImportBackup: (android.net.Uri) -> Unit,
+    onAttemptCloudSync: () -> Unit,
+    onClearSyncQueue: () -> Unit,
     onLockNow: () -> Unit
 ) {
     val st = state.settings
@@ -73,6 +76,8 @@ fun SettingsScreen(
     var printerWidth by remember(st.printerWidthMm) { mutableStateOf(st.printerWidthMm) }
     var printerMac by remember(st.printerMac) { mutableStateOf(st.printerMac) }
     var printerName by remember(st.printerName) { mutableStateOf(st.printerName) }
+    var syncEnabled by remember(st.syncEnabled) { mutableStateOf(st.syncEnabled) }
+    var shopSyncId by remember(st.shopSyncId) { mutableStateOf(st.shopSyncId) }
 
     val btPermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -150,8 +155,8 @@ fun SettingsScreen(
                     }
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("স্টাফ মোড", fontWeight = FontWeight.SemiBold)
-                            Text("ক্রয়মূল্য ও লাভ লুকানো থাকবে", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("SALES_MANAGER মোড", fontWeight = FontWeight.SemiBold)
+                            Text("ক্রয়মূল্য, MFS হিসাব ও নিট লাভ লুকানো থাকবে", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         Switch(checked = staffMode, onCheckedChange = { staffMode = it })
                     }
@@ -227,6 +232,83 @@ fun SettingsScreen(
             }
         }
 
+        // Guarded Firebase Auth + Firestore Sync Card
+        item {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.CloudSync, contentDescription = "ক্লাউড সিঙ্ক", tint = EmeraldPrimary)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Firebase ক্লাউড সিঙ্ক (নিরাপদ গার্ডেড)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    }
+                    Text(
+                        "অবস্থা: ${state.cloudSync.status.labelBn}",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = EmeraldPrimary,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        state.cloudSync.message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        "অফলাইন কিউতে অপেক্ষমাণ পরিবর্তন: ${state.cloudSync.pendingCount} টি (অ্যাটমিক স্টক ডেল্টা)",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("ক্লাউড সিঙ্ক চালু রাখুন", fontWeight = FontWeight.SemiBold)
+                            Text(
+                                "google-services.json থাকলেই Firestore সিঙ্ক চলবে",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = syncEnabled,
+                            onCheckedChange = { syncEnabled = it },
+                            modifier = Modifier.testTag("settings_sync_switch")
+                        )
+                    }
+                    OutlinedTextField(
+                        value = shopSyncId,
+                        onValueChange = { shopSyncId = it },
+                        label = { Text("দোকান সিঙ্ক আইডি (ঐচ্ছিক)") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_shop_sync_id_input")
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = onAttemptCloudSync,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("settings_sync_now_button")
+                        ) {
+                            Text("এখন সিঙ্ক করুন", maxLines = 1)
+                        }
+                        if (state.cloudSync.pendingCount > 0) {
+                            OutlinedButton(
+                                onClick = onClearSyncQueue,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("settings_clear_queue_button")
+                            ) {
+                                Text("কিউ খালি করুন", maxLines = 1)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // Save Settings Button
         item {
             Button(
@@ -243,7 +325,9 @@ fun SettingsScreen(
                             staffMode = staffMode,
                             printerMac = printerMac,
                             printerName = printerName,
-                            printerWidthMm = printerWidth
+                            printerWidthMm = printerWidth,
+                            syncEnabled = syncEnabled,
+                            shopSyncId = shopSyncId.trim()
                         )
                     )
                 },

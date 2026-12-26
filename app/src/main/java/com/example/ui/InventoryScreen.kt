@@ -1,7 +1,12 @@
 package com.example.ui
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,6 +27,9 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AddAPhoto
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Inventory2
@@ -29,6 +37,7 @@ import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -38,18 +47,26 @@ import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -60,6 +77,8 @@ import com.example.ui.theme.AmberAccent
 import com.example.ui.theme.CrimsonError
 import com.example.ui.theme.EmeraldPrimary
 import com.example.util.FormatUtils
+import com.example.util.PhotoUtils
+import kotlinx.coroutines.launch
 
 @Composable
 fun InventoryScreen(
@@ -70,19 +89,25 @@ fun InventoryScreen(
     onOpenStockScanner: () -> Unit
 ) {
     var search by remember { mutableStateOf("") }
-    var onlyLowStock by remember { mutableStateOf(false) }
+    // 0: All, 1: No-Barcode / Quick Items, 2: Low Stock, 3: Expiry Alert
+    var filterTab by remember { mutableIntStateOf(0) }
     var editingProduct by remember { mutableStateOf<Product?>(null) }
     var showAddDialog by remember { mutableStateOf(false) }
 
-    val filtered = remember(state.products, search, onlyLowStock) {
+    val filtered = remember(state.products, search, filterTab) {
         state.products.filter { p ->
             val matchQ = search.isBlank() ||
                 p.name.contains(search, ignoreCase = true) ||
                 p.barcode.contains(search, ignoreCase = true) ||
                 p.imeiOrSerial.contains(search, ignoreCase = true) ||
                 p.category.contains(search, ignoreCase = true)
-            val matchStock = !onlyLowStock || p.isLowStock
-            matchQ && matchStock
+            val matchTab = when (filterTab) {
+                1 -> !p.hasBarcode
+                2 -> p.isLowStock
+                3 -> p.hasExpiry && (p.isExpired || p.isExpiringSoon)
+                else -> true
+            }
+            matchQ && matchTab
         }
     }
 
@@ -127,19 +152,34 @@ fun InventoryScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
                     .padding(horizontal = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 FilterChip(
-                    selected = !onlyLowStock,
-                    onClick = { onlyLowStock = false },
-                    label = { Text("সব পণ্য (${state.products.size})") }
+                    selected = filterTab == 0,
+                    onClick = { filterTab = 0 },
+                    label = { Text("সব (${state.products.size})") },
+                    modifier = Modifier.testTag("inv_tab_all")
                 )
                 FilterChip(
-                    selected = onlyLowStock,
-                    onClick = { onlyLowStock = true },
-                    label = { Text("কম স্টক (${state.metrics.lowStockCount})") }
+                    selected = filterTab == 1,
+                    onClick = { filterTab = 1 },
+                    label = { Text("বারকোড ছাড়া (${state.metrics.noBarcodeCount})") },
+                    modifier = Modifier.testTag("inv_tab_nobarcode")
+                )
+                FilterChip(
+                    selected = filterTab == 2,
+                    onClick = { filterTab = 2 },
+                    label = { Text("কম স্টক (${state.metrics.lowStockCount})") },
+                    modifier = Modifier.testTag("inv_tab_low")
+                )
+                FilterChip(
+                    selected = filterTab == 3,
+                    onClick = { filterTab = 3 },
+                    label = { Text("মেয়াদ সতর্কতা (${state.metrics.expiringProductsCount})") },
+                    modifier = Modifier.testTag("inv_tab_expiry")
                 )
             }
 
@@ -147,8 +187,8 @@ fun InventoryScreen(
                 Box(modifier = Modifier.padding(16.dp)) {
                     EmptyStateCard(
                         icon = Icons.Filled.Inventory2,
-                        title = "কোনো পণ্য পাওয়া যায়নি",
-                        subtitle = "নিচের + বাটনে ট্যাপ করে নতুন পণ্য যোগ করুন বা স্টক-ইন স্ক্যানার চালান।"
+                        title = if (filterTab == 1) "বারকোড ছাড়া কোনো কুইক পণ্য নেই" else "কোনো পণ্য পাওয়া যায়নি",
+                        subtitle = "নিচের + বাটনে ট্যাপ করে পণ্য, ছবি, মেয়াদ ও অভ্যন্তরীণ কোড যোগ করুন।"
                     )
                 }
             } else {
@@ -157,6 +197,9 @@ fun InventoryScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     items(filtered, key = { it.id }) { p ->
+                        val thumb = remember(p.productPhotoPath) {
+                            PhotoUtils.loadThumbnail(p.productPhotoPath, 160)
+                        }
                         Card(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -166,9 +209,19 @@ fun InventoryScreen(
                             Column(modifier = Modifier.padding(14.dp)) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                                     verticalAlignment = Alignment.Top
                                 ) {
+                                    if (thumb != null) {
+                                        Image(
+                                            bitmap = thumb.asImageBitmap(),
+                                            contentDescription = p.name,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .size(56.dp)
+                                                .clip(RoundedCornerShape(12.dp))
+                                        )
+                                    }
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
                                             p.name,
@@ -178,7 +231,7 @@ fun InventoryScreen(
                                             overflow = TextOverflow.Ellipsis
                                         )
                                         Text(
-                                            p.category,
+                                            if (p.hasBarcode) p.category else "${p.category} • কুইক পণ্য",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
@@ -201,6 +254,26 @@ fun InventoryScreen(
                                                         overflow = TextOverflow.Ellipsis
                                                     )
                                                 }
+                                            }
+                                        }
+                                        if (p.hasExpiry) {
+                                            Spacer(Modifier.height(4.dp))
+                                            val expColor = when {
+                                                p.isExpired -> CrimsonError
+                                                p.isExpiringSoon -> AmberAccent
+                                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                            }
+                                            val expLabel = when {
+                                                p.isExpired -> "মেয়াদ শেষ: ${FormatUtils.formatDate(p.expiryDateMillis)}"
+                                                p.isExpiringSoon -> "শীঘ্রই শেষ (${p.daysToExpiry} দিন): ${FormatUtils.formatDate(p.expiryDateMillis)}"
+                                                else -> "মেয়াদ: ${FormatUtils.formatDate(p.expiryDateMillis)}"
+                                            }
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                if (p.isExpired || p.isExpiringSoon) {
+                                                    Icon(Icons.Filled.WarningAmber, contentDescription = null, tint = expColor, modifier = Modifier.size(14.dp))
+                                                    Spacer(Modifier.width(4.dp))
+                                                }
+                                                Text(expLabel, style = MaterialTheme.typography.labelSmall, color = expColor, fontWeight = if (p.isExpired || p.isExpiringSoon) FontWeight.Bold else FontWeight.Normal)
                                             }
                                         }
                                     }
@@ -301,6 +374,9 @@ private fun ProductEditorDialog(
     onDismiss: () -> Unit,
     onSave: (Product) -> Unit
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
     var name by remember { mutableStateOf(existing?.name.orEmpty()) }
     var barcode by remember { mutableStateOf(existing?.barcode.orEmpty()) }
     var category by remember { mutableStateOf(existing?.category ?: "সাধারণ") }
@@ -310,6 +386,21 @@ private fun ProductEditorDialog(
     var thresholdStr by remember { mutableStateOf(existing?.lowStockThreshold?.toString() ?: "5") }
     var unit by remember { mutableStateOf(existing?.unit ?: "পিস") }
     var imei by remember { mutableStateOf(existing?.imeiOrSerial.orEmpty()) }
+    var expiryMillis by remember { mutableLongStateOf(existing?.expiryDateMillis ?: 0L) }
+    var photoPath by remember { mutableStateOf(existing?.productPhotoPath.orEmpty()) }
+
+    val thumb = remember(photoPath) { PhotoUtils.loadThumbnail(photoPath, 160) }
+
+    val photoPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                PhotoUtils.saveCompressedProductPhoto(context, uri)
+                    .onSuccess { saved -> photoPath = saved }
+            }
+        }
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -319,6 +410,36 @@ private fun ProductEditorDialog(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                // Local Photo Picker Row (zero-permission, ~800px compressed JPEG)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (thumb != null) {
+                        Image(
+                            bitmap = thumb.asImageBitmap(),
+                            contentDescription = "পণ্যের ছবি",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(54.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("product_pick_photo_button")
+                    ) {
+                        Icon(Icons.Filled.AddAPhoto, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (photoPath.isBlank()) "ছবি যোগ করুন" else "ছবি বদলান")
+                    }
+                }
+
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
@@ -326,7 +447,7 @@ private fun ProductEditorDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(
                         value = barcode,
                         onValueChange = { barcode = it },
@@ -334,14 +455,22 @@ private fun ProductEditorDialog(
                         singleLine = true,
                         modifier = Modifier.weight(1f)
                     )
-                    OutlinedTextField(
-                        value = category,
-                        onValueChange = { category = it },
-                        label = { Text("ক্যাটাগরি") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
+                    OutlinedButton(
+                        onClick = { barcode = PhotoUtils.generateInternalCode() },
+                        modifier = Modifier.testTag("generate_internal_code_btn")
+                    ) {
+                        Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("কোড")
+                    }
                 }
+                OutlinedTextField(
+                    value = category,
+                    onValueChange = { category = it },
+                    label = { Text("ক্যাটাগরি") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (!isStaffMode) {
                         OutlinedTextField(
@@ -394,6 +523,31 @@ private fun ProductEditorDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+
+                // Quick Expiry Date Presets
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Filled.CalendarMonth, contentDescription = null, modifier = Modifier.size(16.dp), tint = EmeraldPrimary)
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        if (expiryMillis > 0L) "মেয়াদ: ${FormatUtils.formatDate(expiryMillis)}" else "মেয়াদোত্তীর্ণ তারিখ (ঐচ্ছিক)",
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    FilterChip(selected = expiryMillis == 0L, onClick = { expiryMillis = 0L }, label = { Text("নেই") })
+                    listOf(7 to "৭ দিন", 15 to "১৫ দিন", 30 to "১ মাস", 90 to "৩ মাস", 180 to "৬ মাস", 365 to "১ বছর").forEach { (days, lbl) ->
+                        FilterChip(
+                            selected = false,
+                            onClick = { expiryMillis = System.currentTimeMillis() + days * 86_400_000L },
+                            label = { Text("+$lbl") }
+                        )
+                    }
+                }
             }
         },
         confirmButton = {
@@ -411,7 +565,9 @@ private fun ProductEditorDialog(
                                 stockQty = qtyStr.toIntOrNull() ?: 0,
                                 lowStockThreshold = thresholdStr.toIntOrNull() ?: 5,
                                 unit = unit.ifBlank { "পিস" },
-                                imeiOrSerial = imei.trim()
+                                imeiOrSerial = imei.trim(),
+                                expiryDateMillis = expiryMillis,
+                                productPhotoPath = photoPath
                             )
                         )
                     }

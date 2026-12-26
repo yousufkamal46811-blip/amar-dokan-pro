@@ -122,9 +122,15 @@ object PdfMemoGenerator {
             canvas.drawText(FormatUtils.formatTaka(sale.total), pageWidth - 24f, y, boldRightPaint)
             y += 18f
 
-            canvas.drawText("পরিশোধিত:", 24f, y, leftPaint)
+            canvas.drawText("পরিশোধিত (${sale.paymentMethod.labelBn}):", 24f, y, leftPaint)
             canvas.drawText(FormatUtils.formatTaka(sale.paidAmount), pageWidth - 24f, y, rightPaint)
             y += 18f
+
+            if (sale.secondaryPaymentMethod != null && sale.secondaryPaidAmount > 0) {
+                canvas.drawText("পরিশোধিত (${sale.secondaryPaymentMethod.labelBn}):", 24f, y, leftPaint)
+                canvas.drawText(FormatUtils.formatTaka(sale.secondaryPaidAmount), pageWidth - 24f, y, rightPaint)
+                y += 18f
+            }
 
             if (sale.dueAmount > 0) {
                 val duePaint = Paint(boldRightPaint).apply { color = Color.parseColor("#B91C1C") }

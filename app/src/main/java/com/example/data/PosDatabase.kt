@@ -19,7 +19,7 @@ class PosDatabase(context: Context) :
 
     companion object {
         const val DB_NAME = "amar_dokan_pro.db"
-        const val DB_VERSION = 1
+        const val DB_VERSION = 2
 
         private const val T_PRODUCTS = "products"
         private const val T_SALES = "sales"
@@ -30,6 +30,7 @@ class PosDatabase(context: Context) :
         private const val T_EXPENSES = "expenses"
         private const val T_SUBSCRIPTIONS = "subscriptions"
         private const val T_MFS_SUMMARY = "mfs_daily_summary"
+        private const val T_SYNC_QUEUE = "sync_queue"
 
         @Volatile
         private var instance: PosDatabase? = null
@@ -54,6 +55,8 @@ class PosDatabase(context: Context) :
                 low_stock_threshold INTEGER NOT NULL DEFAULT 5,
                 unit TEXT NOT NULL DEFAULT 'পিস',
                 imei_serial TEXT NOT NULL DEFAULT '',
+                expiry_date_millis INTEGER NOT NULL DEFAULT 0,
+                product_photo_path TEXT NOT NULL DEFAULT '',
                 updated_at INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent()
@@ -88,6 +91,8 @@ class PosDatabase(context: Context) :
                 paid_amount REAL NOT NULL DEFAULT 0,
                 due_amount REAL NOT NULL DEFAULT 0,
                 payment_method TEXT NOT NULL DEFAULT 'CASH',
+                secondary_payment_method TEXT NOT NULL DEFAULT '',
+                secondary_paid_amount REAL NOT NULL DEFAULT 0,
                 note TEXT NOT NULL DEFAULT '',
                 created_at INTEGER NOT NULL DEFAULT 0
             )
@@ -178,11 +183,74 @@ class PosDatabase(context: Context) :
             )
             """.trimIndent()
         )
+
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS $T_SYNC_QUEUE (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                entity_type TEXT NOT NULL,
+                operation TEXT NOT NULL,
+                entity_id INTEGER NOT NULL DEFAULT 0,
+                stock_delta INTEGER NOT NULL DEFAULT 0,
+                payload_json TEXT NOT NULL DEFAULT '{}',
+                status TEXT NOT NULL DEFAULT 'PENDING',
+                created_at INTEGER NOT NULL DEFAULT 0
+            )
+            """.trimIndent()
+        )
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        // Non-destructive migration strategy: preserve user data across upgrades
+        // Non-destructive migration strategy: preserve all existing user rows
         onCreate(db)
+        addColumnIfMissing(db, T_PRODUCTS, "expiry_date_millis", "INTEGER NOT NULL DEFAULT 0")
+        addColumnIfMissing(db, T_PRODUCTS, "product_photo_path", "TEXT NOT NULL DEFAULT ''")
+        addColumnIfMissing(db, T_SALES, "secondary_payment_method", "TEXT NOT NULL DEFAULT ''")
+        addColumnIfMissing(db, T_SALES, "secondary_paid_amount", "REAL NOT NULL DEFAULT 0")
+    }
+
+    private fun addColumnIfMissing(
+        db: SQLiteDatabase,
+        table: String,
+        column: String,
+        definition: String
+    ) {
+        val exists = db.rawQuery("PRAGMA table_info($table)", null).use { c ->
+            var found = false
+            val nameIdx = c.getColumnIndex("name")
+            while (c.moveToNext()) {
+                if (nameIdx >= 0 && c.getString(nameIdx).equals(column, ignoreCase = true)) {
+                    found = true
+                    break
+                }
+            }
+            found
+        }
+        if (!exists) {
+            db.execSQL("ALTER TABLE $table ADD COLUMN $column $definition")
+        }
+    }
+
+    private fun enqueueSyncInternal(
+        db: SQLiteDatabase,
+        entityType: String,
+        operation: String,
+        entityId: Long,
+        stockDelta: Int = 0,
+        payloadJson: String = "{}"
+    ) {
+        runCatching {
+            val cv = ContentValues().apply {
+                put("entity_type", entityType)
+                put("operation", operation)
+                put("entity_id", entityId)
+                put("stock_delta", stockDelta)
+                put("payload_json", payloadJson)
+                put("status", "PENDING")
+                put("created_at", System.currentTimeMillis())
+            }
+            db.insert(T_SYNC_QUEUE, null, cv)
+        }
     }
 
     private fun startOfTodayMillis(): Long {
@@ -236,14 +304,30 @@ class PosDatabase(context: Context) :
                 put("low_stock_threshold", product.lowStockThreshold.coerceAtLeast(0))
                 put("unit", product.unit.trim().ifEmpty { "পিস" })
                 put("imei_serial", product.imeiOrSerial.trim())
+                put("expiry_date_millis", product.expiryDateMillis)
+                put("product_photo_path", product.productPhotoPath.trim())
                 put("updated_at", System.currentTimeMillis())
             }
-            if (product.id > 0L) {
-                writableDatabase.update(T_PRODUCTS, cv, "id = ?", arrayOf(product.id.toString()))
+            val db = writableDatabase
+            val savedId = if (product.id > 0L) {
+                db.update(T_PRODUCTS, cv, "id = ?", arrayOf(product.id.toString()))
                 product.id
             } else {
-                writableDatabase.insert(T_PRODUCTS, null, cv)
+                db.insert(T_PRODUCTS, null, cv)
             }
+            val payload = org.json.JSONObject().apply {
+                put("id", savedId)
+                put("name", product.name.trim())
+                put("barcode", product.barcode.trim())
+                put("category", product.category.trim().ifEmpty { "সাধারণ" })
+                put("buyPrice", product.buyPrice)
+                put("sellPrice", product.sellPrice)
+                put("stockQty", product.stockQty.coerceAtLeast(0))
+                put("imeiOrSerial", product.imeiOrSerial.trim())
+                put("expiryDateMillis", product.expiryDateMillis)
+            }.toString()
+            enqueueSyncInternal(db, "PRODUCT", "UPSERT", savedId, payloadJson = payload)
+            savedId
         }
     }
 
@@ -253,6 +337,15 @@ class PosDatabase(context: Context) :
             db.execSQL(
                 "UPDATE $T_PRODUCTS SET stock_qty = MAX(0, stock_qty + ?), updated_at = ? WHERE id = ?",
                 arrayOf<Any>(delta, System.currentTimeMillis(), productId)
+            )
+            // Queue atomic stock delta (+qty / -qty) for offline-first Firestore sync
+            enqueueSyncInternal(
+                db = db,
+                entityType = "STOCK_DELTA",
+                operation = "DELTA",
+                entityId = productId,
+                stockDelta = delta,
+                payloadJson = """{"productId":$productId,"delta":$delta}"""
             )
             db.rawQuery("SELECT * FROM $T_PRODUCTS WHERE id = ? LIMIT 1", arrayOf(productId.toString())).use { c ->
                 if (c.moveToFirst()) c.toProduct() else null
@@ -274,6 +367,8 @@ class PosDatabase(context: Context) :
         discount: Double,
         paidAmount: Double,
         paymentMethod: PaymentMethod,
+        secondaryPaymentMethod: PaymentMethod? = null,
+        secondaryPaidAmount: Double = 0.0,
         note: String = ""
     ): Sale = withContext(Dispatchers.IO) {
         synchronized(dbLock) {
@@ -283,10 +378,13 @@ class PosDatabase(context: Context) :
             val safeDiscount = discount.coerceIn(0.0, subtotal)
             val total = (subtotal - safeDiscount).coerceAtLeast(0.0)
             val profit = cartItems.sumOf { it.lineProfit } - safeDiscount
-            val actualPaid = if (paymentMethod == PaymentMethod.DUE) {
-                paidAmount.coerceIn(0.0, total)
-            } else {
-                paidAmount.takeIf { it > 0.0 }?.coerceAtMost(total) ?: total
+            val safeSecondaryPaid = if (secondaryPaymentMethod != null) {
+                secondaryPaidAmount.coerceIn(0.0, total)
+            } else 0.0
+            val actualPaid = when {
+                secondaryPaymentMethod != null -> (paidAmount.coerceAtLeast(0.0) + safeSecondaryPaid).coerceAtMost(total)
+                paymentMethod == PaymentMethod.DUE -> paidAmount.coerceIn(0.0, total)
+                else -> paidAmount.takeIf { it > 0.0 }?.coerceAtMost(total) ?: total
             }
             val dueAmount = (total - actualPaid).coerceAtLeast(0.0)
             val invoiceNo = "INV-${SimpleDateFormat("yyMMdd-HHmmss", Locale.US).format(Date(now))}"
@@ -306,6 +404,8 @@ class PosDatabase(context: Context) :
                     put("paid_amount", actualPaid)
                     put("due_amount", dueAmount)
                     put("payment_method", paymentMethod.code)
+                    put("secondary_payment_method", secondaryPaymentMethod?.code.orEmpty())
+                    put("secondary_paid_amount", safeSecondaryPaid)
                     put("note", note.trim())
                     put("created_at", now)
                 }
@@ -340,6 +440,15 @@ class PosDatabase(context: Context) :
                             "UPDATE $T_PRODUCTS SET stock_qty = MAX(0, stock_qty - ?), updated_at = ? WHERE id = ?",
                             arrayOf<Any>(ci.qty, now, ci.product.id)
                         )
+                        // Atomic negative stock delta queued for safe offline-first sync
+                        enqueueSyncInternal(
+                            db = db,
+                            entityType = "STOCK_DELTA",
+                            operation = "DELTA",
+                            entityId = ci.product.id,
+                            stockDelta = -ci.qty,
+                            payloadJson = """{"productId":${ci.product.id},"delta":-${ci.qty},"invoice":"$invoiceNo"}"""
+                        )
                     }
                 }
 
@@ -359,6 +468,20 @@ class PosDatabase(context: Context) :
                     db.insert(T_DUE_TX, null, txCv)
                 }
 
+                val salePayload = org.json.JSONObject().apply {
+                    put("invoiceNo", invoiceNo)
+                    put("total", total)
+                    put("profit", profit)
+                    put("paidAmount", actualPaid)
+                    put("dueAmount", dueAmount)
+                    put("paymentMethod", paymentMethod.code)
+                    if (secondaryPaymentMethod != null) {
+                        put("secondaryPaymentMethod", secondaryPaymentMethod.code)
+                        put("secondaryPaidAmount", safeSecondaryPaid)
+                    }
+                }.toString()
+                enqueueSyncInternal(db, "SALE", "UPSERT", saleId, payloadJson = salePayload)
+
                 db.setTransactionSuccessful()
                 Sale(
                     id = saleId,
@@ -372,6 +495,8 @@ class PosDatabase(context: Context) :
                     paidAmount = actualPaid,
                     dueAmount = dueAmount,
                     paymentMethod = paymentMethod,
+                    secondaryPaymentMethod = secondaryPaymentMethod,
+                    secondaryPaidAmount = safeSecondaryPaid,
                     note = note.trim(),
                     createdAt = now,
                     items = itemRecords
@@ -778,6 +903,31 @@ class PosDatabase(context: Context) :
                 }
             }
 
+            var expiringProductsCount = 0
+            val fifteenDaysLater = now + 15L * 86_400_000L
+            db.rawQuery(
+                "SELECT COUNT(*) FROM $T_PRODUCTS WHERE expiry_date_millis > 0 AND expiry_date_millis <= ?",
+                arrayOf(fifteenDaysLater.toString())
+            ).use { c ->
+                if (c.moveToFirst()) expiringProductsCount = c.getInt(0)
+            }
+
+            var noBarcodeCount = 0
+            db.rawQuery(
+                "SELECT COUNT(*) FROM $T_PRODUCTS WHERE TRIM(barcode) = ''",
+                null
+            ).use { c ->
+                if (c.moveToFirst()) noBarcodeCount = c.getInt(0)
+            }
+
+            var pendingSyncCount = 0
+            db.rawQuery(
+                "SELECT COUNT(*) FROM $T_SYNC_QUEUE WHERE status = 'PENDING'",
+                null
+            ).use { c ->
+                if (c.moveToFirst()) pendingSyncCount = c.getInt(0)
+            }
+
             DashboardMetrics(
                 todaySales = todaySales,
                 todayProfit = todayProfit,
@@ -785,11 +935,59 @@ class PosDatabase(context: Context) :
                 todayExpense = todayExpense,
                 upcomingRenewals = upcomingRenewals,
                 lowStockCount = lowStockList.size,
+                expiringProductsCount = expiringProductsCount,
+                noBarcodeCount = noBarcodeCount,
                 totalProducts = totalProducts,
                 totalSupplierPayable = totalSupplierPayable,
+                pendingSyncCount = pendingSyncCount,
                 recentSales = recentSales,
                 lowStockProducts = lowStockList
             )
+        }
+    }
+
+    // ---------------- OFFLINE SYNC QUEUE ----------------
+
+    suspend fun getPendingSyncCount(): Int = withContext(Dispatchers.IO) {
+        synchronized(dbLock) {
+            readableDatabase.rawQuery(
+                "SELECT COUNT(*) FROM $T_SYNC_QUEUE WHERE status = 'PENDING'",
+                null
+            ).use { c ->
+                if (c.moveToFirst()) c.getInt(0) else 0
+            }
+        }
+    }
+
+    suspend fun getPendingSyncItems(limit: Int = 100): List<SyncQueueItem> = withContext(Dispatchers.IO) {
+        synchronized(dbLock) {
+            val list = mutableListOf<SyncQueueItem>()
+            readableDatabase.rawQuery(
+                "SELECT * FROM $T_SYNC_QUEUE WHERE status = 'PENDING' ORDER BY id ASC LIMIT ?",
+                arrayOf(limit.toString())
+            ).use { c ->
+                while (c.moveToNext()) {
+                    list.add(
+                        SyncQueueItem(
+                            id = c.getLong(c.getColumnIndexOrThrow("id")),
+                            entityType = c.getString(c.getColumnIndexOrThrow("entity_type")),
+                            operation = c.getString(c.getColumnIndexOrThrow("operation")),
+                            entityId = c.getLong(c.getColumnIndexOrThrow("entity_id")),
+                            stockDelta = c.getInt(c.getColumnIndexOrThrow("stock_delta")),
+                            payloadJson = c.getString(c.getColumnIndexOrThrow("payload_json")),
+                            status = c.getString(c.getColumnIndexOrThrow("status")),
+                            createdAt = c.getLong(c.getColumnIndexOrThrow("created_at"))
+                        )
+                    )
+                }
+            }
+            list
+        }
+    }
+
+    suspend fun clearSyncQueue(): Unit = withContext(Dispatchers.IO) {
+        synchronized(dbLock) {
+            writableDatabase.delete(T_SYNC_QUEUE, null, null)
         }
     }
 
@@ -865,6 +1063,8 @@ class PosDatabase(context: Context) :
                         put("low_stock_threshold", p.lowStockThreshold)
                         put("unit", p.unit)
                         put("imei_serial", p.imeiOrSerial)
+                        put("expiry_date_millis", p.expiryDateMillis)
+                        put("product_photo_path", p.productPhotoPath)
                         put("updated_at", p.updatedAt)
                     }
                     db.insert(T_PRODUCTS, null, cv)
@@ -950,6 +1150,8 @@ class PosDatabase(context: Context) :
                         put("paid_amount", s.paidAmount)
                         put("due_amount", s.dueAmount)
                         put("payment_method", s.paymentMethod.code)
+                        put("secondary_payment_method", s.secondaryPaymentMethod?.code.orEmpty())
+                        put("secondary_paid_amount", s.secondaryPaidAmount)
                         put("note", s.note)
                         put("created_at", s.createdAt)
                     }
@@ -999,6 +1201,8 @@ class PosDatabase(context: Context) :
         lowStockThreshold = getInt(getColumnIndexOrThrow("low_stock_threshold")),
         unit = getString(getColumnIndexOrThrow("unit")),
         imeiOrSerial = getString(getColumnIndexOrThrow("imei_serial")),
+        expiryDateMillis = getColumnIndex("expiry_date_millis").let { if (it >= 0) getLong(it) else 0L },
+        productPhotoPath = getColumnIndex("product_photo_path").let { if (it >= 0) getString(it).orEmpty() else "" },
         updatedAt = getLong(getColumnIndexOrThrow("updated_at"))
     )
 
@@ -1046,6 +1250,8 @@ class PosDatabase(context: Context) :
 
     private fun Cursor.toSale(): Sale {
         val custIdIdx = getColumnIndexOrThrow("customer_id")
+        val secMethodStr = getColumnIndex("secondary_payment_method").let { if (it >= 0) getString(it).orEmpty() else "" }
+        val secPaid = getColumnIndex("secondary_paid_amount").let { if (it >= 0) getDouble(it) else 0.0 }
         return Sale(
             id = getLong(getColumnIndexOrThrow("id")),
             invoiceNo = getString(getColumnIndexOrThrow("invoice_no")),
@@ -1058,6 +1264,8 @@ class PosDatabase(context: Context) :
             paidAmount = getDouble(getColumnIndexOrThrow("paid_amount")),
             dueAmount = getDouble(getColumnIndexOrThrow("due_amount")),
             paymentMethod = PaymentMethod.fromCode(getString(getColumnIndexOrThrow("payment_method"))),
+            secondaryPaymentMethod = secMethodStr.takeIf { it.isNotBlank() }?.let { PaymentMethod.fromCode(it) },
+            secondaryPaidAmount = secPaid,
             note = getString(getColumnIndexOrThrow("note")),
             createdAt = getLong(getColumnIndexOrThrow("created_at"))
         )

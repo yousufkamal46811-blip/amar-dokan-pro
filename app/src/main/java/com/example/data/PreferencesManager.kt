@@ -18,6 +18,8 @@ class PreferencesManager(context: Context) {
         private const val K_PRINTER_MAC = "printer_mac"
         private const val K_PRINTER_NAME = "printer_name"
         private const val K_PRINTER_WIDTH = "printer_width_mm"
+        private const val K_SYNC_ENABLED = "cloud_sync_enabled"
+        private const val K_SHOP_SYNC_ID = "shop_sync_id"
     }
 
     fun loadSettings(): ShopSettings = ShopSettings(
@@ -31,7 +33,9 @@ class PreferencesManager(context: Context) {
         staffMode = prefs.getBoolean(K_STAFF_MODE, false),
         printerMac = prefs.getString(K_PRINTER_MAC, "") ?: "",
         printerName = prefs.getString(K_PRINTER_NAME, "") ?: "",
-        printerWidthMm = prefs.getInt(K_PRINTER_WIDTH, 58)
+        printerWidthMm = prefs.getInt(K_PRINTER_WIDTH, 58),
+        syncEnabled = prefs.getBoolean(K_SYNC_ENABLED, false),
+        shopSyncId = prefs.getString(K_SHOP_SYNC_ID, "") ?: ""
     )
 
     fun saveSettings(settings: ShopSettings) {
@@ -47,6 +51,8 @@ class PreferencesManager(context: Context) {
             .putString(K_PRINTER_MAC, settings.printerMac.trim())
             .putString(K_PRINTER_NAME, settings.printerName.trim())
             .putInt(K_PRINTER_WIDTH, if (settings.printerWidthMm == 80) 80 else 58)
+            .putBoolean(K_SYNC_ENABLED, settings.syncEnabled)
+            .putString(K_SHOP_SYNC_ID, settings.shopSyncId.trim())
             .apply()
     }
 

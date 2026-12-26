@@ -29,6 +29,8 @@ class BackupManager(private val context: Context, private val db: PosDatabase) {
                             put("lowStockThreshold", p.lowStockThreshold)
                             put("unit", p.unit)
                             put("imeiOrSerial", p.imeiOrSerial)
+                            put("expiryDateMillis", p.expiryDateMillis)
+                            put("productPhotoPath", p.productPhotoPath)
                             put("updatedAt", p.updatedAt)
                         })
                     }
@@ -120,6 +122,8 @@ class BackupManager(private val context: Context, private val db: PosDatabase) {
                             put("paidAmount", s.paidAmount)
                             put("dueAmount", s.dueAmount)
                             put("paymentMethod", s.paymentMethod.code)
+                            put("secondaryPaymentMethod", s.secondaryPaymentMethod?.code.orEmpty())
+                            put("secondaryPaidAmount", s.secondaryPaidAmount)
                             put("note", s.note)
                             put("createdAt", s.createdAt)
                             put("items", JSONArray().apply {
@@ -179,6 +183,8 @@ class BackupManager(private val context: Context, private val db: PosDatabase) {
                     lowStockThreshold = o.optInt("lowStockThreshold", 5),
                     unit = o.optString("unit", "পিস"),
                     imeiOrSerial = o.optString("imeiOrSerial"),
+                    expiryDateMillis = o.optLong("expiryDateMillis", 0L),
+                    productPhotoPath = o.optString("productPhotoPath", ""),
                     updatedAt = o.optLong("updatedAt", System.currentTimeMillis())
                 )
             }
@@ -268,6 +274,8 @@ class BackupManager(private val context: Context, private val db: PosDatabase) {
                     paidAmount = o.optDouble("paidAmount", 0.0),
                     dueAmount = o.optDouble("dueAmount", 0.0),
                     paymentMethod = PaymentMethod.fromCode(o.optString("paymentMethod", "CASH")),
+                    secondaryPaymentMethod = o.optString("secondaryPaymentMethod", "").takeIf { it.isNotBlank() }?.let { PaymentMethod.fromCode(it) },
+                    secondaryPaidAmount = o.optDouble("secondaryPaidAmount", 0.0),
                     note = o.optString("note"),
                     createdAt = o.optLong("createdAt", System.currentTimeMillis()),
                     items = items

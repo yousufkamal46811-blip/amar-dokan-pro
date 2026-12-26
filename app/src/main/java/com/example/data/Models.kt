@@ -13,14 +13,28 @@ enum class PaymentMethod(val labelBn: String, val code: String) {
     }
 }
 
-enum class StaffRole(val labelBn: String) {
-    OWNER("মালিক (Owner)"),
-    STAFF("স্টাফ (Staff)")
+enum class StaffRole(val labelBn: String, val code: String) {
+    OWNER("মালিক (OWNER)", "OWNER"),
+    SALES_MANAGER("সেলস ম্যানেজার (SALES_MANAGER)", "SALES_MANAGER")
 }
 
 enum class ScannerMode(val labelBn: String) {
     SALE("বিক্রি (Sale)"),
     ADD_STOCK("স্টক ইন (Add Stock)")
+}
+
+enum class ScannerQtyMode(val labelBn: String) {
+    QUICK_ONE("Quick +1"),
+    BULK("Bulk Qty")
+}
+
+enum class SyncStatus(val labelBn: String) {
+    UNCONFIGURED("ফায়ারবেস কনফিগার করা হয়নি (অফলাইন চালু)"),
+    OFFLINE_QUEUED("অফলাইন কিউতে সংরক্ষিত"),
+    READY("সিঙ্কের জন্য প্রস্তুত"),
+    SYNCING("সিঙ্ক হচ্ছে..."),
+    SYNCED("সিঙ্ক সম্পন্ন"),
+    ERROR("সিঙ্ক ত্রুটি")
 }
 
 enum class SubscriptionStatus(val labelBn: String, val code: String) {
@@ -46,9 +60,21 @@ data class Product(
     val lowStockThreshold: Int = 5,
     val unit: String = "পিস",
     val imeiOrSerial: String = "",
+    val expiryDateMillis: Long = 0L,
+    val productPhotoPath: String = "",
     val updatedAt: Long = System.currentTimeMillis()
 ) {
     val isLowStock: Boolean get() = stockQty <= lowStockThreshold
+    val hasBarcode: Boolean get() = barcode.isNotBlank()
+    val hasExpiry: Boolean get() = expiryDateMillis > 0L
+    val daysToExpiry: Long?
+        get() {
+            if (expiryDateMillis <= 0L) return null
+            val diff = expiryDateMillis - System.currentTimeMillis()
+            return if (diff >= 0) (diff + 86_399_999L) / 86_400_000L else diff / 86_400_000L
+        }
+    val isExpired: Boolean get() = (daysToExpiry ?: Long.MAX_VALUE) < 0L
+    val isExpiringSoon: Boolean get() = (daysToExpiry ?: Long.MAX_VALUE) in 0L..15L
 }
 
 data class CartItem(
@@ -85,6 +111,8 @@ data class Sale(
     val paidAmount: Double,
     val dueAmount: Double,
     val paymentMethod: PaymentMethod,
+    val secondaryPaymentMethod: PaymentMethod? = null,
+    val secondaryPaidAmount: Double = 0.0,
     val note: String = "",
     val createdAt: Long = System.currentTimeMillis(),
     val items: List<SaleItemRecord> = emptyList()
@@ -168,10 +196,32 @@ data class DashboardMetrics(
     val todayExpense: Double = 0.0,
     val upcomingRenewals: Int = 0,
     val lowStockCount: Int = 0,
+    val expiringProductsCount: Int = 0,
+    val noBarcodeCount: Int = 0,
     val totalProducts: Int = 0,
     val totalSupplierPayable: Double = 0.0,
+    val pendingSyncCount: Int = 0,
     val recentSales: List<Sale> = emptyList(),
     val lowStockProducts: List<Product> = emptyList()
+)
+
+data class SyncQueueItem(
+    val id: Long = 0L,
+    val entityType: String, // "PRODUCT", "SALE", "STOCK_DELTA", "DUE_TX", "EXPENSE", "SUBSCRIPTION", "MFS_SUMMARY"
+    val operation: String,  // "UPSERT", "DELETE", "DELTA"
+    val entityId: Long = 0L,
+    val stockDelta: Int = 0,
+    val payloadJson: String = "{}",
+    val status: String = "PENDING",
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+data class CloudSyncState(
+    val status: SyncStatus = SyncStatus.UNCONFIGURED,
+    val isFirebaseConfigured: Boolean = false,
+    val pendingCount: Int = 0,
+    val lastSyncAt: Long = 0L,
+    val message: String = "google-services.json যোগ করলে ক্লাউড সিঙ্ক সক্রিয় হবে"
 )
 
 data class ShopSettings(
@@ -182,11 +232,15 @@ data class ShopSettings(
     val appLockEnabled: Boolean = false,
     val biometricEnabled: Boolean = false,
     val ownerPin: String = "1234",
-    val staffMode: Boolean = false,
+    val staffMode: Boolean = false, // true == SALES_MANAGER, false == OWNER
     val printerMac: String = "",
     val printerName: String = "",
-    val printerWidthMm: Int = 58
-)
+    val printerWidthMm: Int = 58,
+    val syncEnabled: Boolean = false,
+    val shopSyncId: String = ""
+) {
+    val activeRole: StaffRole get() = if (staffMode) StaffRole.SALES_MANAGER else StaffRole.OWNER
+}
 
 data class AiParsedEntry(
     val entryType: String, // "SALE", "DUE_ADD", "COLLECTION", "EXPENSE", "UNKNOWN"

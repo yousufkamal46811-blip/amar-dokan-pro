@@ -22,6 +22,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -35,15 +36,22 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Backspace
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.Dialpad
 import androidx.compose.material.icons.filled.FlashOff
 import androidx.compose.material.icons.filled.FlashOn
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.ShoppingCart
+import androidx.compose.material.icons.filled.Vibration
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
@@ -52,6 +60,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -80,6 +89,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.data.Product
 import com.example.data.ScannerMode
+import com.example.data.ScannerQtyMode
 import com.example.ui.theme.AmberBright
 import com.example.ui.theme.EmeraldBright
 import com.example.ui.theme.EmeraldPrimary
@@ -98,6 +108,10 @@ fun ScannerScreen(
     onBack: () -> Unit,
     onGoToCart: () -> Unit,
     onModeChange: (ScannerMode) -> Unit,
+    onQtyModeChange: (ScannerQtyMode) -> Unit,
+    onBulkQtyChange: (Int) -> Unit,
+    onToggleSound: () -> Unit,
+    onToggleHaptic: () -> Unit,
     onResetCount: () -> Unit,
     onCodeScanned: (String, () -> Unit) -> Unit,
     onDismissUnknown: () -> Unit,
@@ -116,6 +130,7 @@ fun ScannerScreen(
     var torchEnabled by remember { mutableStateOf(false) }
     var cameraRef by remember { mutableStateOf<Camera?>(null) }
     var popTrigger by remember { mutableStateOf(false) }
+    var showBulkKeypad by remember { mutableStateOf(false) }
 
     val toneGenerator = remember {
         runCatching { ToneGenerator(AudioManager.STREAM_MUSIC, 85) }.getOrNull()
@@ -132,7 +147,7 @@ fun ScannerScreen(
         if (!hasPermission) permLauncher.launch(Manifest.permission.CAMERA)
     }
 
-    LaunchedEffect(scannerState.totalScanCount) {
+    LaunchedEffect(scannerState.totalScanCount, scannerState.totalPiecesCount) {
         if (scannerState.totalScanCount > 0) {
             popTrigger = true
             delay(180)
@@ -141,15 +156,19 @@ fun ScannerScreen(
     }
 
     val counterScale by animateFloatAsState(
-        targetValue = if (popTrigger) 1.18f else 1.0f,
+        targetValue = if (popTrigger) 1.16f else 1.0f,
         animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
         label = "scan_counter_pop"
     )
 
-    val triggerFeedback = remember(haptic, toneGenerator) {
+    val triggerFeedback = remember(haptic, toneGenerator, scannerState.soundEnabled, scannerState.hapticEnabled) {
         {
-            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-            runCatching { toneGenerator?.startTone(ToneGenerator.TONE_PROP_BEEP, 90) }
+            if (scannerState.hapticEnabled) {
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            }
+            if (scannerState.soundEnabled) {
+                runCatching { toneGenerator?.startTone(ToneGenerator.TONE_PROP_BEEP, 90) }
+            }
             Unit
         }
     }
@@ -244,9 +263,9 @@ fun ScannerScreen(
 
             // Viewfinder Reticle Overlay
             Canvas(modifier = Modifier.fillMaxSize()) {
-                val frameSize = size.minDimension * 0.68f
+                val frameSize = size.minDimension * 0.64f
                 val left = (size.width - frameSize) / 2f
-                val top = (size.height - frameSize) / 2.2f
+                val top = (size.height - frameSize) / 2.6f
                 val strokeColor = if (scannerState.mode == ScannerMode.SALE) EmeraldBright else AmberBright
 
                 drawRoundRect(
@@ -256,7 +275,6 @@ fun ScannerScreen(
                     cornerRadius = CornerRadius(24f, 24f),
                     style = Stroke(width = 7f)
                 )
-                // Center laser guide line
                 val midY = top + frameSize / 2f
                 drawLine(
                     color = strokeColor.copy(alpha = 0.8f),
@@ -266,7 +284,6 @@ fun ScannerScreen(
                 )
             }
         } else {
-            // Permission Prompt
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -296,14 +313,14 @@ fun ScannerScreen(
             }
         }
 
-        // Top Bar: Back + Mode Toggle + Torch
+        // Top Bar: Back + Mode Toggle + Audio/Haptic/Torch Controls
         Column(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
                 .statusBarsPadding()
                 .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -315,33 +332,54 @@ fun ScannerScreen(
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "ফিরে যান", tint = Color.White)
                     }
                 }
-                Text(
-                    "QR ও বারকোড স্ক্যানার",
-                    color = Color.White,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold
-                )
-                Surface(shape = CircleShape, color = Color.Black.copy(alpha = 0.55f)) {
-                    IconButton(
-                        onClick = {
-                            torchEnabled = !torchEnabled
-                            cameraRef?.cameraControl?.enableTorch(torchEnabled)
-                        },
-                        modifier = Modifier.testTag("scanner_torch_button")
-                    ) {
-                        Icon(
-                            if (torchEnabled) Icons.Filled.FlashOn else Icons.Filled.FlashOff,
-                            contentDescription = "টর্চ",
-                            tint = if (torchEnabled) AmberBright else Color.White
-                        )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Surface(shape = CircleShape, color = Color.Black.copy(alpha = 0.55f)) {
+                        IconButton(
+                            onClick = onToggleSound,
+                            modifier = Modifier.testTag("scanner_sound_toggle")
+                        ) {
+                            Icon(
+                                if (scannerState.soundEnabled) Icons.AutoMirrored.Filled.VolumeUp
+                                else Icons.AutoMirrored.Filled.VolumeOff,
+                                contentDescription = "সাউন্ড টগল",
+                                tint = if (scannerState.soundEnabled) EmeraldBright else Color.White.copy(alpha = 0.5f)
+                            )
+                        }
+                    }
+                    Surface(shape = CircleShape, color = Color.Black.copy(alpha = 0.55f)) {
+                        IconButton(
+                            onClick = onToggleHaptic,
+                            modifier = Modifier.testTag("scanner_haptic_toggle")
+                        ) {
+                            Icon(
+                                Icons.Filled.Vibration,
+                                contentDescription = "ভাইব্রেশন টগল",
+                                tint = if (scannerState.hapticEnabled) EmeraldBright else Color.White.copy(alpha = 0.5f)
+                            )
+                        }
+                    }
+                    Surface(shape = CircleShape, color = Color.Black.copy(alpha = 0.55f)) {
+                        IconButton(
+                            onClick = {
+                                torchEnabled = !torchEnabled
+                                cameraRef?.cameraControl?.enableTorch(torchEnabled)
+                            },
+                            modifier = Modifier.testTag("scanner_torch_button")
+                        ) {
+                            Icon(
+                                if (torchEnabled) Icons.Filled.FlashOn else Icons.Filled.FlashOff,
+                                contentDescription = "টর্চ",
+                                tint = if (torchEnabled) AmberBright else Color.White
+                            )
+                        }
                     }
                 }
             }
 
-            // Mode Toggle: বিক্রি (Sale) vs স্টক ইন (Add Stock)
+            // Sale vs Add Stock Toggle
             Surface(
                 shape = RoundedCornerShape(50),
-                color = Color.Black.copy(alpha = 0.6f),
+                color = Color.Black.copy(alpha = 0.62f),
                 modifier = Modifier.align(Alignment.CenterHorizontally)
             ) {
                 Row(modifier = Modifier.padding(4.dp)) {
@@ -370,33 +408,159 @@ fun ScannerScreen(
             }
         }
 
-        // HUGE Real-Time Scan Counter Overlay + Bottom Controls
+        // Bottom Controls: Bulk Qty Selector + HUGE Scan Counter + মোট পিস Badge + Actions
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            // Quick +1 vs Bulk Qty (×N) Card
             Surface(
-                shape = RoundedCornerShape(24.dp),
-                color = Color.Black.copy(alpha = 0.78f),
+                shape = RoundedCornerShape(18.dp),
+                color = Color.Black.copy(alpha = 0.75f),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Surface(
+                                onClick = { onQtyModeChange(ScannerQtyMode.QUICK_ONE) },
+                                shape = RoundedCornerShape(50),
+                                color = if (scannerState.qtyMode == ScannerQtyMode.QUICK_ONE) EmeraldPrimary else Color.White.copy(alpha = 0.14f),
+                                modifier = Modifier.testTag("scanner_quick_one_toggle")
+                            ) {
+                                Text(
+                                    "Quick +1",
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                )
+                            }
+                            Surface(
+                                onClick = { onQtyModeChange(ScannerQtyMode.BULK) },
+                                shape = RoundedCornerShape(50),
+                                color = if (scannerState.qtyMode == ScannerQtyMode.BULK) AmberBright else Color.White.copy(alpha = 0.14f),
+                                modifier = Modifier.testTag("scanner_bulk_toggle")
+                            ) {
+                                Text(
+                                    "Bulk Qty (×${scannerState.bulkQty})",
+                                    color = if (scannerState.qtyMode == ScannerQtyMode.BULK) Color.Black else Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                )
+                            }
+                        }
+
+                        Surface(
+                            onClick = { showBulkKeypad = true },
+                            shape = CircleShape,
+                            color = Color.White.copy(alpha = 0.18f),
+                            modifier = Modifier.testTag("scanner_keypad_button")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Filled.Dialpad, contentDescription = "কীপ্যাড", tint = Color.White, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("কাস্টম", color = Color.White, style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+
+                    if (scannerState.qtyMode == ScannerQtyMode.BULK) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            listOf(1, 5, 10, 20, 50).forEach { preset ->
+                                val selected = scannerState.bulkQty == preset
+                                Surface(
+                                    onClick = { onBulkQtyChange(preset) },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (selected) AmberBright else Color.White.copy(alpha = 0.14f),
+                                    modifier = Modifier.testTag("scanner_bulk_chip_$preset")
+                                ) {
+                                    Text(
+                                        "×$preset",
+                                        color = if (selected) Color.Black else Color.White,
+                                        fontWeight = FontWeight.Bold,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Giant Scan Counter + Separate মোট পিস Badge
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = Color.Black.copy(alpha = 0.80f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Text(
                         text = "মোট স্ক্যান: ${scannerState.totalScanCount}",
-                        fontSize = 40.sp,
+                        fontSize = 38.sp,
                         fontWeight = FontWeight.ExtraBold,
                         color = if (scannerState.mode == ScannerMode.SALE) EmeraldBright else AmberBright,
                         modifier = Modifier
                             .scale(counterScale)
                             .testTag("scanner_giant_counter")
                     )
+
+                    Spacer(Modifier.height(4.dp))
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = AmberBright.copy(alpha = 0.22f)
+                        ) {
+                            Text(
+                                text = "মোট পিস: ${scannerState.totalPiecesCount}",
+                                color = AmberBright,
+                                fontWeight = FontWeight.Bold,
+                                style = MaterialTheme.typography.titleSmall,
+                                modifier = Modifier
+                                    .padding(horizontal = 14.dp, vertical = 4.dp)
+                                    .testTag("scanner_total_pieces_badge")
+                            )
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = EmeraldPrimary.copy(alpha = 0.4f)
+                        ) {
+                            Text(
+                                text = "প্রতি স্ক্যান: ×${scannerState.activeMultiplier}",
+                                color = Color.White,
+                                fontWeight = FontWeight.SemiBold,
+                                style = MaterialTheme.typography.labelMedium,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
 
                     if (scannerState.lastProductName.isNotBlank()) {
                         Spacer(Modifier.height(6.dp))
@@ -430,8 +594,8 @@ fun ScannerScreen(
                     } else {
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            "ক্যামেরার সামনে QR বা বারকোড ধরুন",
-                            color = Color.White.copy(alpha = 0.75f),
+                            "ক্যামেরার সামনে QR বা বারকোড ধরুন (১.২ সেকেন্ড কুলডাউন)",
+                            color = Color.White.copy(alpha = 0.72f),
                             style = MaterialTheme.typography.bodySmall
                         )
                     }
@@ -470,7 +634,17 @@ fun ScannerScreen(
         }
     }
 
-    // Quick-Add Dialog if an unknown barcode/QR is scanned
+    if (showBulkKeypad) {
+        BulkQtyKeypadDialog(
+            initialValue = scannerState.bulkQty,
+            onDismiss = { showBulkKeypad = false },
+            onConfirm = { qty ->
+                onBulkQtyChange(qty)
+                showBulkKeypad = false
+            }
+        )
+    }
+
     scannerState.pendingUnknownCode?.let { unknownCode ->
         QuickProductDialog(
             initialBarcode = unknownCode,
@@ -481,4 +655,103 @@ fun ScannerScreen(
             }
         )
     }
+}
+
+@Composable
+private fun BulkQtyKeypadDialog(
+    initialValue: Int,
+    onDismiss: () -> Unit,
+    onConfirm: (Int) -> Unit
+) {
+    var digits by remember { mutableStateOf(initialValue.toString()) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("প্রতি স্ক্যান পরিমাণ (Bulk Qty)") },
+        text = {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "× ${digits.ifEmpty { "0" }}",
+                        fontSize = 32.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = EmeraldPrimary,
+                        modifier = Modifier.padding(vertical = 12.dp, horizontal = 18.dp)
+                    )
+                }
+
+                val rows = listOf(
+                    listOf("1", "2", "3"),
+                    listOf("4", "5", "6"),
+                    listOf("7", "8", "9")
+                )
+                rows.forEach { row ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        row.forEach { d ->
+                            Surface(
+                                onClick = { if (digits.length < 4) digits += d },
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                modifier = Modifier.size(60.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(d, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Surface(
+                        onClick = { digits = "" },
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        modifier = Modifier.size(60.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text("C", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onErrorContainer)
+                        }
+                    }
+                    Surface(
+                        onClick = { if (digits.length < 4 && digits.isNotEmpty()) digits += "0" },
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        modifier = Modifier.size(60.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text("0", fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    Surface(
+                        onClick = { if (digits.isNotEmpty()) digits = digits.dropLast(1) },
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        modifier = Modifier.size(60.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(Icons.AutoMirrored.Filled.Backspace, contentDescription = "মুছুন")
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConfirm((digits.toIntOrNull() ?: 1).coerceIn(1, 9999)) },
+                colors = ButtonDefaults.buttonColors(containerColor = EmeraldPrimary)
+            ) {
+                Text("সেট করুন")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("বাতিল") }
+        }
+    )
 }
